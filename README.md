@@ -1,7 +1,7 @@
 # figma-comments-mcp
 
 **An MCP server that lets Claude read your Figma comments and Dev Mode annotations.**
-Read-only. Scoped to the frame you link.
+Reads, and marks a thread done when you ask. Scoped to the frame you link.
 
 Design feedback lives in Figma. The agent can't see it. So every round of changes meant
 reading comments in Figma, retyping them into Claude, and pasting the result back — with me
@@ -41,10 +41,15 @@ frame within it, each resolved to its layer.
 is spatial (*"too much space here"*) and the words alone don't carry it, or when it's pinned
 to a pasted screenshot whose layer name is something useless like `image 21`.
 
-### It only reads
+**`mark_figma_comment_done`** — replies on a thread ("Done" unless you give other words)
+and adds a ✅ reaction, so whoever left the note sees it was handled. `list_figma_comments`
+then shows `✅ marked done` on that thread.
 
-It never writes to Figma, edits your designs, or posts replies. The token it asks for is
-read-only on both scopes, and there is no code path that mutates anything.
+### What it writes
+
+Only that reply and that reaction, and only when you ask for a thread to be marked done. It
+never edits your designs. It can't resolve a thread: Figma's REST API has no endpoint for it,
+so you resolve it in Figma with one click.
 
 ### Two behaviours worth knowing
 
@@ -83,12 +88,12 @@ The client runs `dist/`, not `src/`, so the build isn't optional.
 Figma → your avatar → **Settings** → **Security** → **Personal access tokens** → *Generate
 new token*.
 
-You need **two** scopes, both read-only:
+You need **two** scopes:
 
 | Scope | Set to |
 |---|---|
 | **File content** | Read-only |
-| **Comments** | Read-only |
+| **Comments** | Write (Read-only works too, but then marking a thread done fails with a 403) |
 
 File content alone is the easy mistake — the server starts fine, resolves layer names fine,
 then returns a 403 the moment it asks for comments.
@@ -174,8 +179,9 @@ reviewer left it into the change, without passing through you.
   `fetch` — no SDK.
 - Auth is the `X-Figma-Token` header. `figd_` tokens reject `Authorization: Bearer`, which is
   the first thing to check on a 401 or 403.
-- Read-only endpoints used: `/v1/files/:key/comments`, `/v1/files/:key/nodes`,
-  `/v1/files/:key`, `/v1/images/:key`.
+- Endpoints read: `/v1/files/:key/comments`, `/v1/files/:key/nodes`, `/v1/files/:key`,
+  `/v1/images/:key`. Written: `POST /v1/files/:key/comments` (a reply) and
+  `POST /v1/files/:key/comments/:id/reactions` (the ✅).
 - Built with Claude.
 
 ## Related
