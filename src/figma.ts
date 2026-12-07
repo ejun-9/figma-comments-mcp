@@ -32,6 +32,7 @@ export interface FigmaComment {
   created_at: string;
   resolved_at: string | null;
   client_meta: CommentPin | null;
+  reactions?: { emoji: string; user: { handle: string } }[];
 }
 
 export class FigmaError extends Error {
@@ -51,7 +52,9 @@ export class FigmaError extends Error {
 function explain(status: number, body: string): string {
   const hint =
     status === 403
-      ? 'Figma rejected the token (403). It may have expired, or it may not have access to this file. Note that figd_ tokens must be sent as X-Figma-Token — Authorization: Bearer is rejected.'
+      ? 'Figma rejected the token (403). It may have expired, may not have access to this file, or (for replies) may lack the file_comments:write scope. Note that figd_ tokens must be sent as X-Figma-Token — Authorization: Bearer is rejected.'
+      : status === 401
+        ? 'Figma rejected the token (401). It has most likely expired: make a new one and put it in FIGMA_TOKEN, then fully quit and reopen the client.'
       : status === 404
         ? 'File not found (404). Either the file key is wrong, or the token belongs to an account that cannot see this file.'
         : status === 429
@@ -61,6 +64,9 @@ function explain(status: number, body: string): string {
 }
 
 const FIGMA_TOKEN = process.env.FIGMA_TOKEN;
+
+/** The reaction mark_figma_comment_done leaves, and that list_figma_comments looks for. */
+export const DONE_EMOJI = ':white_check_mark:';
 
 export async function figmaFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${FIGMA_API_BASE}${path}`, {
@@ -74,7 +80,9 @@ export async function figmaFetch<T>(path: string, init?: RequestInit): Promise<T
   if (!res.ok) {
     throw new FigmaError(res.status, await res.text());
   }
-  return (await res.json()) as T;
+  // A reaction POST answers 200 with an empty body.
+  const body = await res.text();
+  return (body ? JSON.parse(body) : {}) as T;
 }
 
 /**

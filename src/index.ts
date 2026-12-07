@@ -13,7 +13,8 @@ import {
   resolveNodeNames,
   type AnnotatedNode,
   type NodeInfo,
-  type FigmaComment
+  type FigmaComment,
+  DONE_EMOJI
 } from './figma.js';
 
 if (!process.env.FIGMA_TOKEN) {
@@ -21,7 +22,7 @@ if (!process.env.FIGMA_TOKEN) {
   process.exit(1);
 }
 
-const server = new McpServer({ name: 'figma-comments-mcp', version: '2.1.0' });
+const server = new McpServer({ name: 'figma-comments-mcp', version: '2.2.0' });
 
 /** MCP tools should report failure as content, not blow up the transport. */
 function toolError(err: unknown) {
@@ -201,7 +202,10 @@ server.registerTool(
         const info = nodeId ? names.get(nodeId) : undefined;
 
         lines.push('');
-        lines.push(`${root.id} · ${root.user.handle} · ${shortTime(root.created_at)}`);
+        // A ✅ on the root is how mark_figma_comment_done says "handled" — Figma's
+        // API can't resolve a thread, so this is the only trace it leaves.
+        const done = root.reactions?.some((r) => r.emoji === DONE_EMOJI) ? ' · ✅ marked done' : '';
+        lines.push(`${root.id} · ${root.user.handle} · ${shortTime(root.created_at)}${done}`);
 
         if (nodeId) {
           // A dragged region means "everything in this box", not "this spot".
@@ -304,6 +308,69 @@ server.registerTool(
           { type: 'image' as const, data: render.data, mimeType: render.mimeType }
         ]
       };
+    } catch (err) {
+      return toolError(err);
+    }
+  }
+);
+
+server.registerTool(
+  'mark_figma_comment_done',
+  {
+    title: 'Mark a Figma comment thread done',
+    description:
+      'Reply on a comment thread (default "Done") and add a ✅ reaction to it, so the author sees the feedback was handled. This posts in the file as the token\'s owner, visible to everyone on it: only call it for threads the user has asked you to mark done, after the work is actually done. Figma\'s API cannot resolve a thread; the user resolves it in Figma. Pass a reply id and it acts on that reply\'s thread.',
+    inputSchema: z.object({
+      file: z.string().describe('A Figma file URL or a bare file key'),
+      comment_id: z.string().describe('The thread to mark, as list_figma_comments prints it. A reply id works too.'),
+      message: z
+        .string()
+        .optional()
+        .default('Done')
+        .describe('The reply text. Keep it short; "Done" unless the user gave other words.'),
+      react: z.boolean().optional().default(true).describe('Also add a ✅ reaction to the thread.')
+    })
+  },
+  async ({ file, comment_id, message, react }) => {
+    try {
+      const fileKey = parseFileKey(file);
+      const comments = await fetchComments(fileKey);
+      const target = comments.find((c) => c.id === comment_id);
+      if (!target) {
+        throw new Error(
+          `No comment with id "${comment_id}" on this file. Run list_figma_comments to get current ids.`
+        );
+      }
+      // Replies to replies don't exist in Figma: a reply always goes on the root.
+      const root = target.parent_id ? comments.find((c) => c.id === target.parent_id) ?? target : target;
+      const done: string[] = [];
+
+      const reply = message.trim();
+      if (reply) {
+        await figmaFetch(`/files/${fileKey}/comments`, {
+          method: 'POST',
+          body: JSON.stringify({ message: reply, comment_id: root.id })
+        });
+        done.push(`replied "${reply}"`);
+      }
+      if (react) {
+        if (root.reactions?.some((r) => r.emoji === DONE_EMOJI)) {
+          done.push('✅ was already there');
+        } else {
+          await figmaFetch(`/files/${fileKey}/comments/${root.id}/reactions`, {
+            method: 'POST',
+            body: JSON.stringify({ emoji: DONE_EMOJI })
+          });
+          done.push('added ✅');
+        }
+      }
+      if (done.length === 0) throw new Error('Nothing to do: message is empty and react is false.');
+
+      const quote = root.message.replace(/\n+/g, ' ');
+      return text(
+        `Thread ${root.id} ("${quote.length > 80 ? quote.slice(0, 77) + '…' : quote}"): ${done.join(', ')}. ` +
+          (root.resolved_at ? 'It was already resolved.' : 'Resolve it in Figma; the API cannot.')
+      );
     } catch (err) {
       return toolError(err);
     }
